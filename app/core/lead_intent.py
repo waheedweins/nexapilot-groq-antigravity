@@ -29,9 +29,11 @@ async def classify_lead_intent(task_type: str, payload: dict) -> str:
         prompt = f"""
         Task Type: {task_type}
         Lead Input: {company}
-        
-        Choose 'live_research' if this requires fetching fresh external company data, scraping a live website, or real-time firmographic enrichment.
-        Choose 'cached_operations' if it is a standard lead scoring rule, pipeline check, or operational review.
+
+        Choose 'live_research' if this requires fetching fresh external company data,
+        scraping a live website, or real-time firmographic enrichment.
+        Choose 'cached_operations' if it is a standard lead scoring rule,
+        pipeline check, or operational review.
         """
 
         result: IntentClassification = await structured_llm.ainvoke(prompt)

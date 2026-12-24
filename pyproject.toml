@@ -1,5 +1,5 @@
 [project]
-name = "nexapilot-ai"
+name = "nexapilot-groq"
 version = "0.1.0"
 description = "AI Operations Platform for Automating Business Workflows"
 requires-python = ">=3.11"

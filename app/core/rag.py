@@ -1,5 +1,6 @@
 """app/core/rag.py — LangChain Qdrant Vector Store & FastEmbed Local Embeddings"""
 
+import asyncio
 from functools import lru_cache
 
 from langchain_community.embeddings.fastembed import FastEmbedEmbeddings
@@ -43,19 +44,22 @@ def get_vector_store() -> QdrantVectorStore:
     )
 
 
-async def hybrid_corporate_search(query: str, k: int = 3) -> list[dict]:
-    """Performs semantic similarity search across internal corporate playbooks and product catalogs."""
-    try:
-        vector_store = get_vector_store()
-        docs = vector_store.similarity_search(query, k=k)
+def _similarity_search_sync(query: str, k: int) -> list[dict]:
+    vector_store = get_vector_store()
+    docs = vector_store.similarity_search(query, k=k)
+    return [
+        {
+            "source": doc.metadata.get("source", "internal_playbook"),
+            "content": doc.page_content,
+        }
+        for doc in docs
+    ]
 
-        return [
-            {
-                "source": doc.metadata.get("source", "internal_playbook"),
-                "content": doc.page_content,
-            }
-            for doc in docs
-        ]
+
+async def hybrid_corporate_search(query: str, k: int = 3) -> list[dict]:
+    """Performs semantic similarity search across internal playbooks and catalogs."""
+    try:
+        return await asyncio.to_thread(_similarity_search_sync, query, max(1, k))
     except Exception as e:
         logger.exception("qdrant_rag_search_failed", error=str(e))
         return []

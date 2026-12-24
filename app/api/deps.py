@@ -1,21 +1,85 @@
-"""Shared FastAPI dependencies: Auth0 OIDC verification, API-key auth, and DB session re-export.ok"""
+"""Shared FastAPI dependencies: Auth0 OIDC verification, API-key auth, and DB session."""
 
+import hmac
+import time
+
+import httpx
 from fastapi import Depends, Header, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from jose import JWTError, jwt
-import httpx
 
 from app.config import get_settings
 from app.database.session import get_db  # noqa: F401 (re-exported for routers)
+from app.logging_config import get_logger
+
+logger = get_logger(__name__)
 
 # HTTPBearer extracts the Authorization: Bearer <token> header automatically
 security = HTTPBearer(auto_error=True)
+
+JWKS_CACHE_TTL_SECONDS = 3600.0
+JWKS_REQUEST_TIMEOUT_SECONDS = 10.0
+
+_jwks_cache: dict[str, tuple[float, dict]] = {}
+
+
+def clear_jwks_cache() -> None:
+    """Clears the in-memory Auth0 JWKS cache (useful for tests or manual key rotation)."""
+    _jwks_cache.clear()
+
+
+async def _fetch_jwks(domain: str, force_refresh: bool = False) -> dict:
+    """Fetches and TTL-caches Auth0's JWKS document for the given domain."""
+    now = time.monotonic()
+    cached = _jwks_cache.get(domain)
+    if cached and not force_refresh:
+        expires_at, jwks = cached
+        if now < expires_at:
+            return jwks
+
+    jwks_url = f"https://{domain}/.well-known/jwks.json"
+    try:
+        async with httpx.AsyncClient(timeout=JWKS_REQUEST_TIMEOUT_SECONDS) as client:
+            jwks_res = await client.get(jwks_url)
+            jwks_res.raise_for_status()
+            jwks = jwks_res.json()
+    except (httpx.HTTPError, ValueError) as e:
+        logger.error("auth0_jwks_fetch_failed", domain=domain, error=str(e))
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Authentication provider temporarily unavailable.",
+        ) from e
+
+    if not isinstance(jwks, dict) or not isinstance(jwks.get("keys"), list):
+        logger.error("auth0_jwks_invalid_format", domain=domain)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Authentication provider returned invalid JWKS.",
+        )
+
+    _jwks_cache[domain] = (now + JWKS_CACHE_TTL_SECONDS, jwks)
+    return jwks
+
+
+def _extract_rsa_key(jwks: dict, kid: str | None) -> dict:
+    if not kid:
+        return {}
+    for key in jwks.get("keys", []):
+        if key.get("kid") == kid:
+            return {
+                "kty": key.get("kty"),
+                "kid": key.get("kid"),
+                "use": key.get("use"),
+                "n": key.get("n"),
+                "e": key.get("e"),
+            }
+    return {}
 
 
 async def require_api_key(x_api_key: str = Header(default="")) -> None:
     """Legacy API-key authentication (retained for fallback or service-to-service calls)."""
     settings = get_settings()
-    if not x_api_key or x_api_key != settings.api_key:
+    if not x_api_key or not hmac.compare_digest(x_api_key, settings.api_key):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Missing or invalid API key",
@@ -25,31 +89,28 @@ async def require_api_key(x_api_key: str = Header(default="")) -> None:
 async def verify_auth0_token(
     credentials: HTTPAuthorizationCredentials = Depends(security),
 ) -> dict:
-    """NEW: Validates Auth0 RS256 JWT Access Tokens by querying the Auth0 JWKS endpoint."""
+    """Validates Auth0 RS256 JWT access tokens using a TTL-cached JWKS endpoint."""
     settings = get_settings()
+    if not settings.auth0_domain or not settings.auth0_audience:
+        logger.error("auth0_not_configured")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Authentication is not configured.",
+        )
+
     token = credentials.credentials
 
     try:
-        # Fetch the JSON Web Key Set (JWKS) from your Auth0 tenant
-        async with httpx.AsyncClient() as client:
-            jwks_res = await client.get(
-                f"https://{settings.auth0_domain}/.well-known/jwks.json"
-            )
-            jwks = jwks_res.json()
-
-        # Match the token's key ID (kid) with the public key from Auth0
         unverified_header = jwt.get_unverified_header(token)
-        rsa_key = {}
-        for key in jwks.get("keys", []):
-            if key.get("kid") == unverified_header.get("kid"):
-                rsa_key = {
-                    "kty": key.get("kty"),
-                    "kid": key.get("kid"),
-                    "use": key.get("use"),
-                    "n": key.get("n"),
-                    "e": key.get("e"),
-                }
-                break
+        kid = unverified_header.get("kid")
+
+        jwks = await _fetch_jwks(settings.auth0_domain)
+        rsa_key = _extract_rsa_key(jwks, kid)
+
+        # Retry once with a forced refresh in case Auth0 rotated signing keys.
+        if not rsa_key:
+            jwks = await _fetch_jwks(settings.auth0_domain, force_refresh=True)
+            rsa_key = _extract_rsa_key(jwks, kid)
 
         if not rsa_key:
             raise HTTPException(
@@ -57,7 +118,6 @@ async def verify_auth0_token(
                 detail="Unable to find appropriate JWKS key.",
             )
 
-        # Decode, verify signature, audience, and issuer
         payload = jwt.decode(
             token,
             rsa_key,
@@ -65,7 +125,7 @@ async def verify_auth0_token(
             audience=settings.auth0_audience,
             issuer=f"https://{settings.auth0_domain}/",
         )
-        return payload  # Returns user claims (sub, email, roles, etc.)
+        return payload
     except JWTError as e:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,

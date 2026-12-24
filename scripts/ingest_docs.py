@@ -21,8 +21,8 @@ INITIAL_PLAYBOOKS = [
     Document(
         page_content=(
             "Pricing & Tiers: NexaPilot AI offers Starter ($29/mo), Professional "
-            "($99/mo), and Enterprise (Custom SLA). Automated outreach uses Gemini "
-            "Flash for fast reasoning and Apollo for firmographics."
+            "($99/mo), and Enterprise (Custom SLA). Automated qualification uses Groq "
+            "LLMs for fast reasoning and DuckDuckGo / optional Apollo for firmographics."
         ),
         metadata={"source": "pricing_catalog.md"},
     ),

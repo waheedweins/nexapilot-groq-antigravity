@@ -1,7 +1,10 @@
-"""Research Agent — gathers internal RAG knowledge, DuckDuckGo search, and fallback web search data."""
+"""Research Agent — gathers internal RAG, DuckDuckGo, and fallback web search data."""
+
+import asyncio
 
 from app.agents.base import GraphState, log_step
 from app.core.rag import hybrid_corporate_search
+
 # TEMPORARILY DISABLED APOLLO TO PREVENT PAID API USAGE — SWITCHED TO DUCKDUCKGO
 # from app.tools.apollo import enrich_company_via_apollo
 from app.tools.duckduckgo_search import search_via_duckduckgo
@@ -21,40 +24,33 @@ async def run(state: GraphState) -> GraphState:
         or payload.get("topic", "")
     )
 
-    # 1. Internal RAG Search (Qdrant vector database)
-    internal_knowledge = (
-        await hybrid_corporate_search(query=str(query)) if query else []
-    )
+    # Run independent internal RAG and external DuckDuckGo lookups concurrently.
+    async def _empty_list() -> list[dict]:
+        return []
 
-    # 2. External B2B Enrichment (Apollo.io)
-    # TEMPORARILY COMMENTED OUT TO PREVENT PAID PAYMENT OF APOLLO — SWITCHED TO DUCKDUCKGO (apollo_enabled = False)
-    # apollo_data = {}
-    # if website:
-    #     domain = (
-    #         website.replace("https://", "")
-    #         .replace("http://", "")
-    #         .split("/")[0]
-    #     )
-    #     apollo_data = await enrich_company_via_apollo(domain=domain)
+    rag_coro = hybrid_corporate_search(query=str(query)) if query else _empty_list()
 
-    # 2b. Active Free Search via DuckDuckGo (Temporary replacement for Apollo)
-    duckduckgo_data = []
     if query or website:
         search_query = (
             f"{company_name} {website} company overview"
             if company_name
             else str(query)
         )
-        duckduckgo_data = await search_via_duckduckgo(search_query)
+        ddg_coro = search_via_duckduckgo(search_query)
+    else:
+        ddg_coro = _empty_list()
 
-    # 3. Fallback Web Search (Tavily) if DuckDuckGo returns no results
+    internal_knowledge, duckduckgo_data = await asyncio.gather(rag_coro, ddg_coro)
+
+    # Apollo.io B2B enrichment temporarily disabled to avoid paid API calls.
+
+    # Fallback Web Search (Tavily) if DuckDuckGo returns no results
     web_results = []
-    if not duckduckgo_data:
-        web_results = await web_search(str(query)) if query else []
+    if not duckduckgo_data and query:
+        web_results = await web_search(str(query))
 
     research_notes = {
         "internal_rag_context": internal_knowledge,
-        # "external_apollo_firmographics": apollo_data,  # Temporarily disabled (switched to DuckDuckGo)
         "external_duckduckgo_snippets": duckduckgo_data,
         "external_web_snippets": web_results,
     }

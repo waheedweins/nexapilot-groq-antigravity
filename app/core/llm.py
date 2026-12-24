@@ -2,7 +2,7 @@
 
 from functools import lru_cache
 
-from langchain_core.messages import HumanMessage
+from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 from langchain_groq import ChatGroq
 
 from app.config import get_settings
@@ -42,21 +42,19 @@ async def call_lite_llm(
     model_label = settings.groq_fast_model if use_fast else settings.groq_main_model
 
     try:
-        messages = []
+        messages: list[BaseMessage] = []
         if system_instruction:
-            messages.append(
-                HumanMessage(content=f"System Instruction: {system_instruction}")
-            )
+            messages.append(SystemMessage(content=system_instruction))
         messages.append(HumanMessage(content=prompt))
 
         response = await selected_llm.ainvoke(messages)
         return str(response.content)
 
     except Exception as e:
-        logger.error(
+        logger.exception(
             "llm_invocation_failed",
             provider="groq",
             model=model_label,
             error=str(e),
         )
-        return "Warm (Fallback default due to groq LLM error)"
+        raise

@@ -5,6 +5,7 @@ import uuid
 from arq.connections import RedisSettings
 
 from app.config import get_settings
+from app.core.cache import set_cached_response
 from app.database.session import AsyncSessionLocal
 from app.graph.orchestrator import run_orchestrator
 from app.logging_config import get_logger
@@ -34,27 +35,36 @@ async def execute_agent_workflow_task(
 
         # Execute the LangGraph orchestrator
         final_state = await run_orchestrator(initial_state)
+        state_dict = dict(final_state)
 
-        # Persist final state and status to PostgreSQL
+        # Persist final state, status, and prompt cache entry to PostgreSQL
         async with AsyncSessionLocal() as db:
             session = await session_store.get_session(db, session_uuid)
             if session:
                 await session_store.update_session_state(
-                    db, session, state=dict(final_state), status="completed"
+                    db, session, state=state_dict, status="completed"
                 )
+            await set_cached_response(db, task_type, payload, state_dict)
 
         logger.info("arq_task_completed", session_id=session_id)
         return {"status": "success", "session_id": session_id}
 
     except Exception as e:
         logger.exception("arq_task_failed", session_id=session_id, error=str(e))
-        async with AsyncSessionLocal() as db:
-            session = await session_store.get_session(db, session_uuid)
-            if session:
-                await session_store.update_session_state(
-                    db, session, state={"error": str(e)}, status="failed"
-                )
-        raise e
+        try:
+            async with AsyncSessionLocal() as db:
+                session = await session_store.get_session(db, session_uuid)
+                if session:
+                    await session_store.update_session_state(
+                        db, session, state={"error": str(e)}, status="failed"
+                    )
+        except Exception as db_err:
+            logger.error(
+                "arq_task_failure_persist_failed",
+                session_id=session_id,
+                error=str(db_err),
+            )
+        raise
 
 
 class WorkerSettings:

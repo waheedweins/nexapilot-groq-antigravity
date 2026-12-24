@@ -2,6 +2,7 @@
 
 from functools import lru_cache
 from typing import Any
+from urllib.parse import urlparse
 
 from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -62,7 +63,10 @@ class Settings(BaseSettings):
 
     @is_test.setter
     def is_test(self, value: bool) -> None:
-        self.environment = "test" if value else "development"
+        if value:
+            self.environment = "test"
+        elif self.is_test:
+            self.environment = "development"
 
     @model_validator(mode="before")
     @classmethod
@@ -84,9 +88,14 @@ class Settings(BaseSettings):
                 raise ValueError(
                     "N8N_WEBHOOK_SECRET must be changed from default value in production!"
                 )
-            if "db:5432" in self.database_url:
+            db_host = urlparse(self.database_url).hostname
+            if db_host == "db":
                 raise ValueError(
-                    "DATABASE_URL cannot point to local docker host ('db:5432') in production!"
+                    "DATABASE_URL cannot point to local docker host ('db') in production!"
+                )
+            if self.llm_provider.lower() == "groq" and not self.groq_api_key:
+                raise ValueError(
+                    "GROQ_API_KEY must be set in production when LLM_PROVIDER=groq!"
                 )
         return self
 
