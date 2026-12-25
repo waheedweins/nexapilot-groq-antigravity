@@ -12,9 +12,12 @@ from typing import Protocol, TypedDict
 class GraphState(TypedDict, total=False):
     task_type: str
     session_id: str
+    owner_sub: str | None
     payload: dict
     research_notes: list[dict]
     lead_score: str | None
+    lead_score_points: int | None
+    lead_score_breakdown: dict | None
     lead_reasoning: str | None
     ops_result: dict | None
     next_agent: str | None

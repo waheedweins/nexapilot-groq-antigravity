@@ -36,6 +36,18 @@ class Settings(BaseSettings):
     # --- Webhooks & Integration ---
     n8n_webhook_url: str = ""
     n8n_webhook_secret: str = "change-me-webhook-secret"
+    webhook_max_skew_seconds: int = 300
+    slack_webhook_url: str = ""
+
+    # --- Outreach Providers (Email / WhatsApp Business Cloud API) ---
+    sendgrid_api_key: str = ""
+    sendgrid_from_email: str = ""
+    whatsapp_access_token: str = ""
+    whatsapp_phone_number_id: str = ""
+
+    # --- Cache & Guardrails ---
+    cache_ttl_seconds: int = 86400
+    guardrail_fail_closed: bool = False
 
     # --- Auth0 OIDC Settings ---
     auth0_domain: str = ""

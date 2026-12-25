@@ -208,20 +208,17 @@ All business endpoints are versioned under `/v1` and protected by Auth0 OIDC JWT
 
 - `GET /health` — liveness probe (no auth)
 - `GET /health/ready` — readiness probe verifying database reachability
-- `POST /v1/agents/invoke` — enqueue the orchestrator graph into Redis/ARQ with guardrails, intent routing, and caching
-  ```json
-  {
-    "task_type": "lead_qualification",
-    "session_id": "optional-session-id",
-    "payload": {
-      "company_name": "Acme Corp",
-      "website": "https://acme.com",
-      "action": "log_lead"
-    }
-  }
-  ```
-- `GET /v1/agents/sessions/{session_id}` — retrieve persisted session state and execution logs from PostgreSQL
-- `POST /v1/webhooks/n8n` — inbound webhook receiver for self-hosted n8n workflows (secured via HMAC signature)
+- `POST /v1/agents/invoke` — enqueue the orchestrator graph into Redis/ARQ with guardrails, intent routing, and TTL-aware caching (returns `status: "cache_hit"` when cached)
+- `GET /v1/agents/sessions/{session_id}` — retrieve persisted session state (scoped to authenticated `sub` owner, with PII redaction)
+- `POST /v1/campaigns` — create a lead-generation campaign + ICP profile
+- `GET /v1/campaigns` / `GET /v1/campaigns/{campaign_id}` — list campaigns and funnel metrics (scoped to authenticated owner)
+- `POST /v1/campaigns/{campaign_id}/discover` — run prospect discovery (Apollo API when configured, DuckDuckGo fallback), deduplicate by domain, store provenance, and score deterministically (0–100)
+- `GET /v1/campaigns/{campaign_id}/prospects?score=hot|warm|cold` — list qualified prospects with factor breakdown
+- `POST /v1/campaigns/{campaign_id}/outreach/generate` — generate personalized email/WhatsApp drafts (`pending_approval`)
+- `GET /v1/campaigns/{campaign_id}/outreach` — list outreach messages and delivery statuses
+- `POST /v1/campaigns/outreach/{message_id}/approve` | `/reject` | `/send` — human approval gate + idempotent send with suppression check
+- `POST /v1/campaigns/suppressions` / `GET /v1/campaigns/suppressions` — manage opt-out / do-not-contact entries
+- `POST /v1/webhooks/n8n` — inbound webhook secured via HMAC-SHA256 (`X-Webhook-Signature` + `X-Webhook-Timestamp` replay window)
 
 ---
 

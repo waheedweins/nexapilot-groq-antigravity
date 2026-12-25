@@ -311,17 +311,43 @@ async def test_readiness_returns_200_and_503(client, monkeypatch):
 
 
 async def test_webhook_secret_verification(client):
+    import json
+
+    from app.api.routers.webhooks import compute_webhook_signature
+
     bad = await client.post("/v1/webhooks/n8n", json={"event": "lead"})
     assert bad.status_code == 401
 
     settings = deps.get_settings()
+    raw = json.dumps({"event": "lead"}).encode("utf-8")
+    now_ts = str(int(time.time()))
+    valid_sig = compute_webhook_signature(settings.n8n_webhook_secret, now_ts, raw)
+
+    # Expired timestamp must be rejected
+    old_ts = str(int(time.time()) - settings.webhook_max_skew_seconds - 60)
+    old_sig = compute_webhook_signature(settings.n8n_webhook_secret, old_ts, raw)
+    expired = await client.post(
+        "/v1/webhooks/n8n",
+        content=raw,
+        headers={
+            "Content-Type": "application/json",
+            "X-Webhook-Timestamp": old_ts,
+            "X-Webhook-Signature": f"sha256={old_sig}",
+        },
+    )
+    assert expired.status_code == 401
+
     ok = await client.post(
         "/v1/webhooks/n8n",
-        headers={"X-Webhook-Secret": settings.n8n_webhook_secret},
-        json={"event": "lead"},
+        content=raw,
+        headers={
+            "Content-Type": "application/json",
+            "X-Webhook-Timestamp": now_ts,
+            "X-Webhook-Signature": f"sha256={valid_sig}",
+        },
     )
     assert ok.status_code == 200
-    assert ok.json() == {"status": "received"}
+    assert ok.json() == {"status": "received", "event": "lead"}
 
 
 # --- Tools & Research Concurrency ---

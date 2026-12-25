@@ -42,8 +42,11 @@ async def invoke_agent(
     request: Request,
     body: InvokeRequest,
     db: AsyncSession = Depends(get_db),
+    token_payload: dict = Depends(verify_auth0_token),
 ) -> EnqueueResponse:
     """Enqueues a multi-agent workflow into the Redis ARQ worker queue."""
+    owner_sub = str(token_payload.get("sub", "")) or None
+
     # 1. Validate payload against prompt injection and structural guardrails
     await validate_input_guardrail(body.payload)
 
@@ -56,7 +59,10 @@ async def invoke_agent(
         if cached_data:
             logger.info("returning_cached_lead_response", task_type=body.task_type)
             cached_session = await session_store.create_session(
-                db, task_type=body.task_type, initial_state=cached_data
+                db,
+                task_type=body.task_type,
+                initial_state=cached_data,
+                owner_sub=owner_sub,
             )
             await session_store.update_session_state(
                 db, cached_session, state=cached_data, status="completed"
@@ -68,26 +74,39 @@ async def invoke_agent(
                 message="Returned cached workflow result.",
             )
 
-    # 4. Create initial session record in PostgreSQL
-    session = await session_store.create_session(
-        db, task_type=body.task_type, initial_state=body.payload
-    )
-    session_id = str(session.id)
-
-    # 5. Get ARQ Redis Pool from app state
+    # 4. Get ARQ Redis Pool before creating a running session
     arq_pool = getattr(request.app.state, "arq_pool", None)
     if not arq_pool:
         raise HTTPException(
             status_code=503, detail="Redis ARQ worker pool is not initialized."
         )
 
-    # 6. Push job to Redis background worker queue
-    job = await arq_pool.enqueue_job(
-        "execute_agent_workflow_task",
-        session_id=session_id,
+    # 5. Create initial session record scoped to the authenticated owner
+    session = await session_store.create_session(
+        db,
         task_type=body.task_type,
-        payload=body.payload,
+        initial_state=body.payload,
+        owner_sub=owner_sub,
     )
+    session_id = str(session.id)
+
+    # 6. Push job to Redis; mark session failed if enqueue fails so it never stays stuck
+    try:
+        job = await arq_pool.enqueue_job(
+            "execute_agent_workflow_task",
+            session_id=session_id,
+            task_type=body.task_type,
+            payload=body.payload,
+            owner_sub=owner_sub,
+        )
+    except Exception as e:
+        logger.exception("agent_workflow_enqueue_failed", session_id=session_id, error=str(e))
+        await session_store.update_session_state(
+            db, session, state={"error": f"Queue dispatch failed: {e}"}, status="failed"
+        )
+        raise HTTPException(
+            status_code=503, detail="Failed to enqueue workflow job."
+        ) from e
 
     logger.info("agent_workflow_enqueued_to_redis", session_id=session_id, job_id=job.job_id)
 
@@ -100,8 +119,13 @@ async def invoke_agent(
 
 
 @router.get("/sessions/{session_id}")
-async def get_session(session_id: uuid.UUID, db: AsyncSession = Depends(get_db)) -> dict:
-    session = await session_store.get_session(db, session_id)
+async def get_session(
+    session_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    token_payload: dict = Depends(verify_auth0_token),
+) -> dict:
+    owner_sub = str(token_payload.get("sub", "")) or None
+    session = await session_store.get_session(db, session_id, owner_sub=owner_sub)
     if session is None:
         raise HTTPException(status_code=404, detail="Session not found.")
 

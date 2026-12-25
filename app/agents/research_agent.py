@@ -1,16 +1,34 @@
 """Research Agent — gathers internal RAG, DuckDuckGo, and fallback web search data."""
 
 import asyncio
+from urllib.parse import urlparse
 
 from app.agents.base import GraphState, log_step
 from app.core.rag import hybrid_corporate_search
-
-# TEMPORARILY DISABLED APOLLO TO PREVENT PAID API USAGE — SWITCHED TO DUCKDUCKGO
-# from app.tools.apollo import enrich_company_via_apollo
 from app.tools.duckduckgo_search import search_via_duckduckgo
 from app.tools.web_search import web_search
 
 name = "research_agent"
+
+
+def _has_quality_results(results: list[dict]) -> bool:
+    """Evaluates search result quality (URL + non-empty content), not just list length."""
+    return any(
+        isinstance(item, dict)
+        and bool(item.get("url"))
+        and bool(str(item.get("content") or "").strip())
+        for item in results
+    )
+
+
+def _extract_domain(website: str | None) -> str | None:
+    if not website:
+        return None
+    candidate = website.strip()
+    if "://" not in candidate:
+        candidate = f"https://{candidate}"
+    host = urlparse(candidate).hostname
+    return host.lower().removeprefix("www.") if host else None
 
 
 async def run(state: GraphState) -> GraphState:
@@ -24,7 +42,6 @@ async def run(state: GraphState) -> GraphState:
         or payload.get("topic", "")
     )
 
-    # Run independent internal RAG and external DuckDuckGo lookups concurrently.
     async def _empty_list() -> list[dict]:
         return []
 
@@ -42,14 +59,50 @@ async def run(state: GraphState) -> GraphState:
 
     internal_knowledge, duckduckgo_data = await asyncio.gather(rag_coro, ddg_coro)
 
-    # Apollo.io B2B enrichment temporarily disabled to avoid paid API calls.
-
-    # Fallback Web Search (Tavily) if DuckDuckGo returns no results
-    web_results = []
-    if not duckduckgo_data and query:
+    # Trigger Tavily fallback when DuckDuckGo returned no quality results.
+    web_results: list[dict] = []
+    if not _has_quality_results(duckduckgo_data) and query:
         web_results = await web_search(str(query))
 
+    sources: list[dict] = []
+    for doc in internal_knowledge:
+        sources.append(
+            {
+                "url": None,
+                "source_type": "internal_rag",
+                "title": doc.get("source"),
+                "snippet": doc.get("content"),
+            }
+        )
+    for snippet in duckduckgo_data:
+        if snippet.get("url") and str(snippet.get("content") or "").strip():
+            sources.append(
+                {
+                    "url": snippet.get("url"),
+                    "source_type": "duckduckgo",
+                    "title": snippet.get("title"),
+                    "snippet": snippet.get("content"),
+                }
+            )
+    for snippet in web_results:
+        if snippet.get("url"):
+            sources.append(
+                {
+                    "url": snippet.get("url"),
+                    "source_type": "tavily",
+                    "title": snippet.get("title"),
+                    "snippet": snippet.get("content"),
+                }
+            )
+
     research_notes = {
+        "company_name": company_name or None,
+        "domain": _extract_domain(website),
+        "website": website or None,
+        "industry": payload.get("industry"),
+        "location": payload.get("location"),
+        "employee_count": payload.get("employee_count"),
+        "sources": sources,
         "internal_rag_context": internal_knowledge,
         "external_duckduckgo_snippets": duckduckgo_data,
         "external_web_snippets": web_results,
@@ -66,6 +119,6 @@ async def run(state: GraphState) -> GraphState:
         "research_notes": updated_notes,
         "log": log_step(
             state,
-            f"{name}: completed hybrid research (RAG, DuckDuckGo, Web) for {query!r}",
+            f"{name}: completed structured research ({len(sources)} sources) for {query!r}",
         ),
     }

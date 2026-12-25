@@ -8,7 +8,7 @@ from arq.connections import RedisSettings
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api.routers import agents, health, webhooks
+from app.api.routers import agents, campaigns, health, webhooks
 from app.config import get_settings
 from app.logging_config import configure_logging, get_logger
 
@@ -75,6 +75,7 @@ def create_app() -> FastAPI:
 
     app.include_router(health.router)
     app.include_router(agents.router)
+    app.include_router(campaigns.router)
     app.include_router(webhooks.router)
 
     @app.get("/")
