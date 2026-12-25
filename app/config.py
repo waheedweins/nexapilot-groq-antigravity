@@ -39,11 +39,17 @@ class Settings(BaseSettings):
     webhook_max_skew_seconds: int = 300
     slack_webhook_url: str = ""
 
-    # --- Outreach Providers (Email / WhatsApp Business Cloud API) ---
+    # --- Outreach Providers (Gmail / SendGrid / WhatsApp Business Cloud API) ---
+    gmail_access_token: str = ""
+    gmail_sender_email: str = ""
+    gmail_default_recipient: str = ""
     sendgrid_api_key: str = ""
     sendgrid_from_email: str = ""
     whatsapp_access_token: str = ""
     whatsapp_phone_number_id: str = ""
+    whatsapp_default_recipient: str = ""
+    whatsapp_template_name: str = ""
+    whatsapp_template_lang: str = "en_US"
 
     # --- Cache & Guardrails ---
     cache_ttl_seconds: int = 86400
